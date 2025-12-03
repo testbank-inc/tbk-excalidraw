@@ -598,54 +598,8 @@ class App extends React.Component<AppProps, AppState> {
    * insert to DOM before user initially scrolls to them) */
   private initializedEmbeds = new Set<ExcalidrawIframeLikeElement["id"]>();
 
-  // Palm rejection properties
-  private penActiveTimestamp: number | null = null;
-  private pinchDelayTimeout: number | null = null;
-  private readonly PEN_ACTIVE_IGNORE_DURATION = 200; // ms
-  private readonly PINCH_ACTIVATION_DELAY = 150; // ms
-
   private handleToastClose = () => {
     this.setToast(null);
-  };
-
-  // Palm rejection utility methods
-  private isPenRecentlyActive = (): boolean => {
-    if (!this.penActiveTimestamp) return false;
-    return Date.now() - this.penActiveTimestamp < this.PEN_ACTIVE_IGNORE_DURATION;
-  };
-
-  private updatePenActiveTimestamp = (): void => {
-    this.penActiveTimestamp = Date.now();
-  };
-
-  private clearPinchDelayTimeout = (): void => {
-    if (this.pinchDelayTimeout) {
-      clearTimeout(this.pinchDelayTimeout);
-      this.pinchDelayTimeout = null;
-    }
-  };
-
-  private shouldIgnorePinchGesture = (event: React.PointerEvent<HTMLCanvasElement>): boolean => {
-    // If pen was recently active, ignore pinch gestures
-    if (this.isPenRecentlyActive()) {
-      console.log("🚫 Ignoring pinch gesture - pen was recently active");
-      return true;
-    }
-
-    // If currently in freedraw mode with pen, ignore additional touches
-    if (this.state.activeTool.type === "freedraw") {
-      const isPen = (event.pointerType as string) === "pen" ||
-        (event.pointerType === "touch" && 
-          ((event as any).touchType === "stylus" ||
-           ((event as any).altitudeAngle !== undefined && (event as any).altitudeAngle > 0)));
-      
-      if (!isPen) {
-        console.log("🚫 Ignoring additional touch during freedraw mode");
-        return true;
-      }
-    }
-
-    return false;
   };
 
   private elementsPendingErasure: ElementsPendingErasure = new Set();
@@ -5916,83 +5870,10 @@ class App extends React.Component<AppProps, AppState> {
       });
     }
 
-    if (
-      gesture.pointers.size === 2 &&
-      gesture.lastCenter &&
-      initialScale &&
-      gesture.initialDistance &&
-      !this.shouldIgnorePinchGesture(event)
-    ) {
-      const center = getCenter(gesture.pointers);
-      const deltaX = center.x - gesture.lastCenter.x;
-      const deltaY = center.y - gesture.lastCenter.y;
-      gesture.lastCenter = center;
-
-      const distance = getDistance(Array.from(gesture.pointers.values()));
-      const scaleFactor = distance / gesture.initialDistance;
-
-      const targetZoom = scaleFactor
-        ? initialScale * scaleFactor
-        : this.state.zoom.value;
-      // 페이지 제약을 먼저 적용한 다음 일반 제약 적용
-      const pageConstrainedZoom = constrainZoomForPageBounds(
-        targetZoom,
-        this.state,
-      );
-      const nextZoom = getNormalizedZoom(pageConstrainedZoom);
-
-      // Debug log for pinch zoom
-      console.log("Pinch zoom processing:", {
-        pointersSize: gesture.pointers.size,
-        distance,
-        initialDistance: gesture.initialDistance,
-        scaleFactor,
-        initialScale,
-        nextZoom,
-        currentZoom: this.state.zoom.value,
-        deltaX,
-        deltaY,
-      });
-
-      // Stop panning during pinch zoom
-      if (isPanning) {
-        isPanning = false;
-      }
-
-      // Prevent default behavior during pinch zoom
+    // Pinch zoom disabled - canvas is locked
+    if (gesture.pointers.size === 2) {
+      // Do nothing - pinch zoom is disabled
       event.preventDefault();
-
-      // Use translateCanvas for smooth animation and proper state management
-      console.log("About to call translateCanvas for pinch zoom");
-      this.translateCanvas((state) => {
-        const zoomState = getStateForZoom(
-          {
-            viewportX: center.x,
-            viewportY: center.y,
-            nextZoom,
-          },
-          state,
-        );
-
-        const newScrollX = zoomState.scrollX + 2 * (deltaX / nextZoom);
-        const newScrollY = zoomState.scrollY + 2 * (deltaY / nextZoom);
-
-        console.log("translateCanvas called with:", {
-          zoomState,
-          newScrollX,
-          newScrollY,
-          originalZoom: state.zoom.value,
-          nextZoom,
-        });
-
-        return {
-          ...zoomState,
-          scrollX: newScrollX,
-          scrollY: newScrollY,
-          shouldCacheIgnoreZoom: true,
-        };
-      });
-      this.resetShouldCacheIgnoreZoomDebounced();
     } else {
       gesture.lastCenter =
         gesture.initialDistance =
@@ -6627,29 +6508,13 @@ class App extends React.Component<AppProps, AppState> {
         pointersSize: gesture.pointers.size,
       });
 
-      // Initialize pinch zoom immediately when second touch is detected
-      if (
-        gesture.pointers.size === 2 &&
-        this.state.canvasPageSettings?.enabled &&
-        !this.shouldIgnorePinchGesture(event as React.PointerEvent<HTMLCanvasElement>)
-      ) {
-        const pointerArray = Array.from(gesture.pointers.values());
-        gesture.lastCenter = getCenter(gesture.pointers);
-        gesture.initialScale = this.state.zoom.value;
-        gesture.initialDistance = getDistance(pointerArray);
-
-        console.log("Early pinch zoom initialization:", {
-          lastCenter: gesture.lastCenter,
-          initialScale: gesture.initialScale,
-          initialDistance: gesture.initialDistance,
-        });
-
+      // Pinch zoom initialization disabled - canvas is locked
+      if (gesture.pointers.size === 2) {
         // Stop any ongoing panning
         if (isPanning) {
           isPanning = false;
         }
-
-        // Prevent default browser behavior
+        // Prevent default browser behavior but don't initialize zoom
         event.preventDefault();
       }
     }
@@ -7142,23 +7007,6 @@ class App extends React.Component<AppProps, AppState> {
       return;
     }
 
-    // Auto-switch to freedraw when pen clicks outside selected elements
-    // Enhanced iPad Apple Pencil detection
-    const isPen =
-      (event.pointerType as string) === "pen" ||
-      // More specific stylus detection - avoid false positives from finger pressure
-      (event.pointerType === "touch" && 
-        ((event as any).touchType === "stylus" ||
-         ((event as any).altitudeAngle !== undefined && (event as any).altitudeAngle > 0) ||
-         // High pressure with specific stylus indicators
-         ((event as any).pressure > 0.5 && 
-          ((event as any).altitudeAngle !== undefined || (event as any).azimuthAngle !== undefined))));
-
-    // Track pen activity for palm rejection
-    if (isPen) {
-      this.updatePenActiveTimestamp();
-    }
-
     const hasSelectedElements =
       Object.keys(this.state.selectedElementIds).length > 0;
 
@@ -7206,6 +7054,15 @@ class App extends React.Component<AppProps, AppState> {
       return;
     }
 
+    // Pen detection for auto-switch logic
+    const isPen =
+      (event.pointerType as string) === "pen" ||
+      (event.pointerType === "touch" &&
+        ((event as any).touchType === "stylus" ||
+         ((event as any).altitudeAngle !== undefined && (event as any).altitudeAngle > 0) ||
+         ((event as any).pressure > 0.5 &&
+          ((event as any).altitudeAngle !== undefined || (event as any).azimuthAngle !== undefined))));
+
     // Auto-switch to selection when finger touches element during freedraw
     const isFinger = !isPen; // Not pen = finger touch or mouse
 
@@ -7228,9 +7085,9 @@ class App extends React.Component<AppProps, AppState> {
     }
 
     // Enhanced touch detection for tool switching
-    const isFingerTouch = 
-      event.pointerType === "touch" && 
-      !isPen && 
+    const isFingerTouch =
+      event.pointerType === "touch" &&
+      !isPen &&
       (event as any).touchType !== "stylus";
 
     // This logic has been moved to the earlier stage (before eraser/pen handling)
@@ -7471,6 +7328,9 @@ class App extends React.Component<AppProps, AppState> {
   public handleCanvasPanUsingWheelOrSpaceDrag = (
     event: React.PointerEvent<HTMLElement> | MouseEvent,
   ): boolean => {
+    // Canvas is locked - disable all panning
+    return false;
+
     if (
       !(
         gesture.pointers.size <= 1 &&
@@ -7618,7 +7478,7 @@ class App extends React.Component<AppProps, AppState> {
       pointers: Array.from(gesture.pointers.entries()),
     });
 
-    if (gesture.pointers.size === 2 && !this.shouldIgnorePinchGesture(event as React.PointerEvent<HTMLCanvasElement>)) {
+    if (gesture.pointers.size === 2) {
       const pointerArray = Array.from(gesture.pointers.values());
       gesture.lastCenter = getCenter(gesture.pointers);
       gesture.initialScale = this.state.zoom.value;
@@ -11698,6 +11558,10 @@ class App extends React.Component<AppProps, AppState> {
     (
       event: WheelEvent | React.WheelEvent<HTMLDivElement | HTMLCanvasElement>,
     ) => {
+      // Canvas is locked - disable all wheel zoom and pan
+      event.preventDefault();
+      return;
+
       // if not scrolling on canvas/wysiwyg, ignore
       if (
         !(
